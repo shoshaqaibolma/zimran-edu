@@ -116,8 +116,10 @@ class SignUpRequest(BaseModel):
 async def lifespan(app: FastAPI):
     global agent_process
     agent_process = subprocess.Popen(
-        [sys.executable, "agent.py", "start"],
+        [sys.executable, "agent.py", "start", "--log-level", "debug"],
         cwd=Path(__file__).parent,
+        stdout=sys.stdout,
+        stderr=sys.stderr,
     )
     yield
     if agent_process and agent_process.poll() is None:

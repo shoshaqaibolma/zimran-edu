@@ -55,7 +55,7 @@ class Assistant(Agent):
         )
 
 
-server = AgentServer(num_idle_processes=2)
+server = AgentServer(num_idle_processes=0)
 
 
 def prewarm(proc: JobProcess):
