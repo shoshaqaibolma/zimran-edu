@@ -290,7 +290,7 @@ function CallPage() {
     };
   }, []);
 
-  if (credentials) {
+  if (credentials && token) {
     return <ActiveCall credentials={credentials} token={token} />;
   }
 
