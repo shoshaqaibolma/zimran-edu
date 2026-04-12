@@ -271,8 +271,15 @@ async def end_call(
 
     call.status = "completed"
     call.ended_at = datetime.now(timezone.utc)
+
+    transcript_path = TRANSCRIPTS_DIR / f"{room_name}.json"
+    if transcript_path.exists():
+        transcript_data = json.loads(transcript_path.read_text())
+        call.transcript = transcript_data.get("messages", [])
+
     await db.commit()
     return {"status": call.status}
+
 
 
 # --- Transcript endpoints ---
@@ -351,12 +358,14 @@ async def get_review(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    path = TRANSCRIPTS_DIR / f"{room_name}.json"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Transcript not found")
+    result = await db.execute(
+        select(Call).where(Call.room_id == room_name)
+    )
+    call = result.scalar_one_or_none()
+    if not call:
+        raise HTTPException(status_code=404, detail="Call not found")
 
-    transcript_data = json.loads(path.read_text())
-    messages = transcript_data.get("messages", [])
+    messages = call.transcript or []
     if not messages:
         raise HTTPException(status_code=400, detail="Transcript is empty")
 
@@ -376,16 +385,11 @@ async def get_review(
 
     review = json.loads(resp.choices[0].message.content)
 
-    result = await db.execute(
-        select(Call).where(Call.room_id == room_name)
-    )
-    call = result.scalar_one_or_none()
-    if call:
-        call.transcript = messages
-        call.status = "reviewed"
-        await db.commit()
+    call.status = "reviewed"
+    await db.commit()
 
     return review
+
 
 
 if __name__ == "__main__":
