@@ -1,11 +1,6 @@
 import os
-import sys
 import json
 import uuid
-import subprocess
-import signal
-from contextlib import asynccontextmanager
-from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -32,12 +27,7 @@ HEADERS = {"apikey": SUPABASE_KEY, "Content-Type": "application/json"}
 
 JWT_SECRET = os.getenv("SUPABASE_JWT_SECRET", "")
 
-TRANSCRIPTS_DIR = Path(__file__).parent / "transcripts"
-TRANSCRIPTS_DIR.mkdir(exist_ok=True)
-
 security = HTTPBearer()
-
-agent_process: subprocess.Popen | None = None
 
 
 # --- Auth helpers ---
@@ -112,22 +102,7 @@ class SignUpRequest(BaseModel):
     name: str = ""
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    global agent_process
-    agent_process = subprocess.Popen(
-        [sys.executable, "agent.py", "start", "--log-level", "debug"],
-        cwd=Path(__file__).parent,
-        stdout=sys.stdout,
-        stderr=sys.stderr,
-    )
-    yield
-    if agent_process and agent_process.poll() is None:
-        agent_process.send_signal(signal.SIGTERM)
-        agent_process.wait(timeout=10)
-
-
-app = FastAPI(title="Zimran Edu Voice Agent API", lifespan=lifespan)
+app = FastAPI(title="Zimran Edu Voice Agent API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -273,41 +248,25 @@ async def end_call(
 
     call.status = "completed"
     call.ended_at = datetime.now(timezone.utc)
-
-    transcript_path = TRANSCRIPTS_DIR / f"{room_name}.json"
-    if transcript_path.exists():
-        transcript_data = json.loads(transcript_path.read_text())
-        call.transcript = transcript_data.get("messages", [])
-
     await db.commit()
     return {"status": call.status}
 
 
-
 # --- Transcript endpoints ---
 
-@app.get("/api/transcripts")
-async def list_transcripts(user: dict = Depends(get_current_user)):
-    files = sorted(TRANSCRIPTS_DIR.glob("*.json"), reverse=True)
-    results = []
-    for f in files:
-        data = json.loads(f.read_text())
-        results.append(
-            {
-                "room_name": data.get("room_name", f.stem),
-                "created_at": data.get("created_at"),
-                "message_count": len(data.get("messages", [])),
-            }
-        )
-    return results
-
-
 @app.get("/api/transcripts/{room_name}")
-async def get_transcript(room_name: str, user: dict = Depends(get_current_user)):
-    path = TRANSCRIPTS_DIR / f"{room_name}.json"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Transcript not found")
-    return json.loads(path.read_text())
+async def get_transcript(
+    room_name: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    result = await db.execute(
+        select(Call).where(Call.room_id == room_name)
+    )
+    call = result.scalar_one_or_none()
+    if not call:
+        raise HTTPException(status_code=404, detail="Call not found")
+    return {"room_name": room_name, "messages": call.transcript or []}
 
 
 # --- Review endpoint ---
@@ -391,7 +350,6 @@ async def get_review(
     await db.commit()
 
     return review
-
 
 
 if __name__ == "__main__":
