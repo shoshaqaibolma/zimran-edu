@@ -292,10 +292,22 @@ async def get_transcript(
 
 # --- Review endpoint ---
 
-deepseek = AsyncOpenAI(
-    api_key=os.getenv("DEEPSEEK_API_KEY", ""),
-    base_url="https://api.deepseek.com",
-)
+# Review LLM: Gemini (free tier) when GEMINI_API_KEY is set, otherwise DeepSeek.
+# Both are called through the OpenAI-compatible API.
+if os.getenv("GEMINI_API_KEY"):
+    REVIEW_KEY_NAME = "GEMINI_API_KEY"
+    review_llm = AsyncOpenAI(
+        api_key=os.environ["GEMINI_API_KEY"],
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    )
+    REVIEW_MODEL = os.getenv("REVIEW_MODEL", "gemini-2.5-flash")
+else:
+    REVIEW_KEY_NAME = "DEEPSEEK_API_KEY"
+    review_llm = AsyncOpenAI(
+        api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+        base_url="https://api.deepseek.com",
+    )
+    REVIEW_MODEL = os.getenv("REVIEW_MODEL", "deepseek-chat")
 
 REVIEW_SYSTEM_PROMPT = """\
 You are an expert behavioral interview coach. You will receive a mock interview transcript between an ASSISTANT (interviewer) and a USER (candidate).
@@ -353,8 +365,8 @@ async def get_review(
     # Turn LLM failures into normal HTTP errors: an unhandled 500 reaches the
     # browser without CORS headers and shows up only as "Failed to fetch".
     try:
-        resp = await deepseek.chat.completions.create(
-            model="deepseek-chat",
+        resp = await review_llm.chat.completions.create(
+            model=REVIEW_MODEL,
             messages=[
                 {"role": "system", "content": REVIEW_SYSTEM_PROMPT},
                 {"role": "user", "content": conversation},
@@ -362,11 +374,15 @@ async def get_review(
             response_format={"type": "json_object"},
             temperature=0.3,
         )
-        review = json.loads(resp.choices[0].message.content)
+        content = (resp.choices[0].message.content or "").strip()
+        if content.startswith("```"):
+            # Some models wrap JSON in a ```json fence despite JSON mode.
+            content = content.strip("`").removeprefix("json").strip()
+        review = json.loads(content)
     except AuthenticationError:
         raise HTTPException(
             status_code=502,
-            detail="Review service rejected the API key. Check DEEPSEEK_API_KEY.",
+            detail=f"Review service rejected the API key. Check {REVIEW_KEY_NAME}.",
         )
     except (APIError, json.JSONDecodeError) as e:
         raise HTTPException(status_code=502, detail=f"Review service failed: {e}")
