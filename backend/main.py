@@ -9,7 +9,7 @@ load_dotenv("my-agent/.env.local", override=False)
 
 import httpx
 import jwt
-from openai import AsyncOpenAI
+from openai import APIError, AsyncOpenAI, AuthenticationError
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -350,17 +350,26 @@ async def get_review(
         f"{m['role'].upper()}: {m['text']}" for m in messages
     )
 
-    resp = await deepseek.chat.completions.create(
-        model="deepseek-chat",
-        messages=[
-            {"role": "system", "content": REVIEW_SYSTEM_PROMPT},
-            {"role": "user", "content": conversation},
-        ],
-        response_format={"type": "json_object"},
-        temperature=0.3,
-    )
-
-    review = json.loads(resp.choices[0].message.content)
+    # Turn LLM failures into normal HTTP errors: an unhandled 500 reaches the
+    # browser without CORS headers and shows up only as "Failed to fetch".
+    try:
+        resp = await deepseek.chat.completions.create(
+            model="deepseek-chat",
+            messages=[
+                {"role": "system", "content": REVIEW_SYSTEM_PROMPT},
+                {"role": "user", "content": conversation},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.3,
+        )
+        review = json.loads(resp.choices[0].message.content)
+    except AuthenticationError:
+        raise HTTPException(
+            status_code=502,
+            detail="Review service rejected the API key. Check DEEPSEEK_API_KEY.",
+        )
+    except (APIError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=502, detail=f"Review service failed: {e}")
 
     scores = [
         q.get("overall_score")
