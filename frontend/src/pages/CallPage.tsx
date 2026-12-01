@@ -1,5 +1,5 @@
 import { ArrowLeft, LoaderCircle, Mic, MicOff, PhoneOff } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
   RoomAudioRenderer,
@@ -8,6 +8,7 @@ import {
   useAgent,
   useLocalParticipant,
   useSession,
+  useSessionMessages,
   useTrackVolume,
 } from '@livekit/components-react';
 import { TokenSource } from 'livekit-client';
@@ -90,6 +91,16 @@ async function fetchToken(token: string, signal: AbortSignal): Promise<TokenResp
 
 const BACKEND_URL = ((import.meta.env.VITE_BACKEND_URL as string) ?? '').replace(/\/$/, '');
 
+type TranscriptEntry = { role: 'user' | 'assistant'; text: string; timestamp: string };
+
+async function endCall(roomName: string, token: string, transcript: TranscriptEntry[]) {
+  await fetch(`${BACKEND_URL}/api/calls/${roomName}/end`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transcript }),
+  });
+}
+
 function ActiveCall({ credentials, token }: { credentials: TokenResponse; token: string }) {
   const navigate = useNavigate();
   const [tokenSource] = useState(() =>
@@ -106,6 +117,22 @@ function ActiveCall({ credentials, token }: { credentials: TokenResponse; token:
   const { microphoneTrack: audioTrack, state } = useAgent(session);
   const volume = useTrackVolume(audioTrack);
   const { isMicrophoneEnabled, localParticipant } = useLocalParticipant({ room: session.room });
+  const { messages } = useSessionMessages(session);
+
+  // Keep the latest transcript in a ref so it is still available after the session ends.
+  const transcriptRef = useRef<TranscriptEntry[]>([]);
+  useEffect(() => {
+    transcriptRef.current = messages.flatMap((m): TranscriptEntry[] => {
+      if (m.type !== 'userTranscript' && m.type !== 'agentTranscript') return [];
+      const text = m.message.trim();
+      if (!text) return [];
+      return [{
+        role: m.type === 'userTranscript' ? 'user' : 'assistant',
+        text,
+        timestamp: new Date(m.timestamp).toISOString(),
+      }];
+    });
+  }, [messages]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -147,11 +174,9 @@ function ActiveCall({ credentials, token }: { credentials: TokenResponse; token:
   async function handleLeave() {
     try {
       setIsLeaving(true);
+      const transcript = transcriptRef.current;
       await end();
-      await fetch(`${BACKEND_URL}/api/calls/${credentials.room_name}/end`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await endCall(credentials.room_name, token, transcript);
       navigate(`/review/${credentials.room_name}`);
     } catch (err) {
       setIsLeaving(false);
@@ -174,11 +199,9 @@ function ActiveCall({ credentials, token }: { credentials: TokenResponse; token:
           onClick={async () => {
             try {
               setIsLeaving(true);
+              const transcript = transcriptRef.current;
               await end();
-              await fetch(`${BACKEND_URL}/api/calls/${credentials.room_name}/end`, {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${token}` },
-              });
+              await endCall(credentials.room_name, token, transcript);
             } catch {
               // best-effort
             }

@@ -231,25 +231,51 @@ async def list_calls(
     ]
 
 
-@app.post("/api/calls/{room_name}/end")
-async def end_call(
-    room_name: str,
-    user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_session),
-):
+async def get_user_call(room_name: str, user: dict, db: AsyncSession) -> Call:
+    """Return the call for this room, but only if it belongs to the current user."""
     result = await db.execute(
         select(Call).where(Call.room_id == room_name)
     )
     call = result.scalar_one_or_none()
-    if not call:
+    if not call or str(call.user_id) != user.get("sub"):
         raise HTTPException(status_code=404, detail="Call not found")
-    if call.status != "active":
-        return {"status": call.status}
+    return call
 
-    call.status = "completed"
-    call.ended_at = datetime.now(timezone.utc)
+
+class TranscriptMessage(BaseModel):
+    role: str
+    text: str
+    timestamp: str | None = None
+
+
+class EndCallRequest(BaseModel):
+    transcript: list[TranscriptMessage] = []
+
+
+@app.post("/api/calls/{room_name}/end")
+async def end_call(
+    room_name: str,
+    body: EndCallRequest | None = None,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    call = await get_user_call(room_name, user, db)
+
+    # The browser collects the live transcript from LiveKit and sends it here.
+    # Keep the first non-empty transcript so a second "end" call cannot wipe it.
+    if body and body.transcript and not call.transcript:
+        call.transcript = [
+            {"role": m.role, "text": m.text, "timestamp": m.timestamp}
+            for m in body.transcript
+            if m.text.strip()
+        ]
+
+    if call.status == "active":
+        call.status = "completed"
+        call.ended_at = datetime.now(timezone.utc)
+
     await db.commit()
-    return {"status": call.status}
+    return {"status": call.status, "messages": len(call.transcript or [])}
 
 
 # --- Transcript endpoints ---
@@ -260,12 +286,7 @@ async def get_transcript(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    result = await db.execute(
-        select(Call).where(Call.room_id == room_name)
-    )
-    call = result.scalar_one_or_none()
-    if not call:
-        raise HTTPException(status_code=404, detail="Call not found")
+    call = await get_user_call(room_name, user, db)
     return {"room_name": room_name, "messages": call.transcript or []}
 
 
@@ -319,12 +340,7 @@ async def get_review(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    result = await db.execute(
-        select(Call).where(Call.room_id == room_name)
-    )
-    call = result.scalar_one_or_none()
-    if not call:
-        raise HTTPException(status_code=404, detail="Call not found")
+    call = await get_user_call(room_name, user, db)
 
     messages = call.transcript or []
     if not messages:
@@ -346,6 +362,14 @@ async def get_review(
 
     review = json.loads(resp.choices[0].message.content)
 
+    scores = [
+        q.get("overall_score")
+        for q in review.get("questions", [])
+        if isinstance(q.get("overall_score"), (int, float))
+    ]
+    if scores:
+        # 1–10 scale averaged over questions, stored as 0–100 for the dashboard.
+        call.score = round(sum(scores) / len(scores) * 10)
     call.status = "reviewed"
     await db.commit()
 

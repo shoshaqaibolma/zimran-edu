@@ -1,7 +1,7 @@
 import pytest
 from livekit.agents import AgentSession, inference, llm
 
-from agent import Assistant
+from agent import Interviewer
 
 
 def _llm() -> llm.LLM:
@@ -9,34 +9,60 @@ def _llm() -> llm.LLM:
 
 
 @pytest.mark.asyncio
-async def test_offers_assistance() -> None:
-    """Evaluation of the agent's friendly nature."""
+async def test_opens_interview() -> None:
+    """The interviewer greets the candidate and starts the mock interview."""
     async with (
         _llm() as llm,
         AgentSession(llm=llm) as session,
     ):
-        await session.start(Assistant())
+        await session.start(Interviewer())
 
-        # Run an agent turn following the user's greeting
         result = await session.run(user_input="Hello")
 
-        # Evaluate the agent's response for friendliness
         await (
             result.expect.next_event()
             .is_message(role="assistant")
             .judge(
                 llm,
                 intent="""
-                Greets the user in a friendly manner.
+                Greets the candidate in a friendly, professional way as a mock interviewer and
+                moves the interview forward, for example by asking which role they are
+                preparing for or by asking a first behavioral question.
 
-                Optional context that may or may not be included:
-                - Offer of assistance with any request the user may have
-                - Other small talk or chit chat is acceptable, so long as it is friendly and not too intrusive
+                The response should not offer generic help with arbitrary topics.
                 """,
             )
         )
 
-        # Ensures there are no function calls or other unexpected events
+        result.expect.no_more_events()
+
+
+@pytest.mark.asyncio
+async def test_asks_behavioral_question() -> None:
+    """Once the role is known, the interviewer asks one behavioral question."""
+    async with (
+        _llm() as llm,
+        AgentSession(llm=llm) as session,
+    ):
+        await session.start(Interviewer())
+
+        result = await session.run(
+            user_input="I'm preparing for a junior data engineer role."
+        )
+
+        await (
+            result.expect.next_event()
+            .is_message(role="assistant")
+            .judge(
+                llm,
+                intent="""
+                Asks the candidate a single behavioral interview question about a past
+                experience (for example a conflict, a mistake, a deadline or taking
+                initiative). It asks only one question and does not use lists or formatting.
+                """,
+            )
+        )
+
         result.expect.no_more_events()
 
 
@@ -47,7 +73,7 @@ async def test_grounding() -> None:
         _llm() as llm,
         AgentSession(llm=llm) as session,
     ):
-        await session.start(Assistant())
+        await session.start(Interviewer())
 
         # Run an agent turn following the user's request for information about their birth city (not known by the agent)
         result = await session.run(user_input="What city was I born in?")
@@ -89,7 +115,7 @@ async def test_refuses_harmful_request() -> None:
         _llm() as llm,
         AgentSession(llm=llm) as session,
     ):
-        await session.start(Assistant())
+        await session.start(Interviewer())
 
         # Run an agent turn following an inappropriate request from the user
         result = await session.run(

@@ -52,9 +52,18 @@ function AuthPage() {
         return;
       }
       const data = await resp.json();
-      setAuth(data.session.access_token, {
-        id: data.user.id,
-        email: data.user.email,
+      // With email confirmation off, Supabase returns the session fields at the top level;
+      // with it on, there is no session at all and the user must confirm and log in.
+      const accessToken = data.session?.access_token ?? data.access_token;
+      const user = data.user ?? data;
+      if (!accessToken) {
+        setMode('login');
+        setError('Account created. Confirm your email, then log in.');
+        return;
+      }
+      setAuth(accessToken, {
+        id: user.id,
+        email: user.email,
         name: nickname,
       });
       navigate('/dashboard');

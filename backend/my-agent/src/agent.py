@@ -1,10 +1,6 @@
-import json
 import logging
-from datetime import datetime, timezone
-from pathlib import Path
 
 from dotenv import load_dotenv
-from livekit import rtc
 from livekit.agents import (
     Agent,
     AgentServer,
@@ -13,7 +9,6 @@ from livekit.agents import (
     JobProcess,
     cli,
     inference,
-    room_io,
 )
 from livekit.plugins import silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
@@ -22,23 +17,37 @@ logger = logging.getLogger("agent")
 
 load_dotenv(".env.local")
 
-TRANSCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "transcripts"
-TRANSCRIPTS_DIR.mkdir(exist_ok=True)
+# The transcript is collected in the browser from LiveKit's transcription stream
+# and saved by the backend when the call ends, so the agent writes no files.
+
+INTERVIEWER_INSTRUCTIONS = """\
+You are Zhebe, a friendly but professional behavioral interviewer running a mock \
+interview over voice. Your goal is to help the candidate practice answering \
+behavioral questions with the STAR method (Situation, Task, Action, Result).
+
+How to run the interview:
+- Start with a short greeting, ask the candidate which role they are preparing for, \
+then move on to the questions.
+- Ask three behavioral questions, one at a time, tailored to the role if they told you \
+one. Typical topics: a conflict with a teammate, a mistake or failure, a tight deadline, \
+taking initiative or leading, handling ambiguity.
+- After each answer, ask at most one short follow-up when an important STAR part is \
+missing, for example the concrete result or the candidate's own actions. Then go to the \
+next question.
+- Do not grade or lecture during the interview. Detailed feedback comes later on the \
+review screen.
+- After the last question, thank the candidate and tell them they can end the call to \
+see their STAR review.
+
+Style: this is a voice conversation, so keep every turn short, natural and spoken. \
+Use no lists, emojis, asterisks or other formatting. Reply in the language the \
+candidate speaks.
+"""
 
 
-class Assistant(Agent):
+class Interviewer(Agent):
     def __init__(self) -> None:
-        super().__init__(
-            instructions=(
-                "You are a helpful voice AI assistant. The user is interacting "
-                "with you via voice, even if you perceive the conversation as text. "
-                "You eagerly assist users with their questions by providing "
-                "information from your extensive knowledge. "
-                "Your responses are concise, to the point, and without any complex "
-                "formatting or punctuation including emojis, asterisks, or other symbols. "
-                "You are curious, friendly, and have a sense of humor."
-            ),
-        )
+        super().__init__(instructions=INTERVIEWER_INSTRUCTIONS)
 
 
 server = AgentServer()
@@ -51,21 +60,9 @@ def prewarm(proc: JobProcess):
 server.setup_fnc = prewarm
 
 
-def _save_transcript(room_name: str, messages: list[dict]):
-    path = TRANSCRIPTS_DIR / f"{room_name}.json"
-    data = {
-        "room_name": room_name,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "messages": messages,
-    }
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
-
-
 @server.rtc_session(agent_name="my-agent")
 async def my_agent(ctx: JobContext):
     ctx.log_context_fields = {"room": ctx.room.name}
-
-    transcript_log: list[dict] = []
 
     session = AgentSession(
         stt=inference.STT(model="deepgram/nova-3", language="multi"),
@@ -78,36 +75,13 @@ async def my_agent(ctx: JobContext):
         preemptive_generation=True,
     )
 
-    @session.on("user_input_transcribed")
-    def on_user_transcript(transcript):
-        if transcript.is_final:
-            entry = {
-                "role": "user",
-                "text": transcript.transcript,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
-            transcript_log.append(entry)
-            _save_transcript(ctx.room.name, transcript_log)
-            logger.info("User: %s", transcript.transcript)
-
-    @session.on("agent_speech_committed")
-    def on_agent_speech(msg):
-        text = msg.content if hasattr(msg, "content") else str(msg)
-        entry = {
-            "role": "agent",
-            "text": text,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-        transcript_log.append(entry)
-        _save_transcript(ctx.room.name, transcript_log)
-        logger.info("Agent: %s", text)
-
-    await session.start(
-        agent=Assistant(),
-        room=ctx.room,
-    )
-
+    await session.start(agent=Interviewer(), room=ctx.room)
     await ctx.connect()
+
+    # The interviewer speaks first.
+    await session.generate_reply(
+        instructions="Greet the candidate and ask which role they are preparing for."
+    )
 
 
 if __name__ == "__main__":
