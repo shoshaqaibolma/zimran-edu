@@ -300,7 +300,8 @@ if os.getenv("GEMINI_API_KEY"):
         api_key=os.environ["GEMINI_API_KEY"],
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
     )
-    REVIEW_MODEL = os.getenv("REVIEW_MODEL", "gemini-2.5-flash")
+    # gemini-2.5-flash is closed to new API users.
+    REVIEW_MODEL = os.getenv("REVIEW_MODEL", "gemini-3.5-flash-lite")
 else:
     REVIEW_KEY_NAME = "DEEPSEEK_API_KEY"
     review_llm = AsyncOpenAI(
