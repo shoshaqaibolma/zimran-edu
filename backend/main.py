@@ -13,7 +13,7 @@ from openai import APIError, AsyncOpenAI, AuthenticationError
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from livekit import api
 from datetime import datetime, timezone
 from sqlalchemy import select
@@ -152,6 +152,22 @@ async def signup(body: SignUpRequest):
 class TokenRequest(BaseModel):
     room_name: str | None = None
     participant_name: str | None = None
+    # Settings from the "Start new call" dialog, passed on to the agent.
+    custom_prompt: str | None = Field(default=None, max_length=1000)
+    question_count: int | None = Field(default=None, ge=1, le=10)
+    # Room of an earlier call whose questions the candidate wants to answer again.
+    retry_room_name: str | None = None
+
+
+def previous_questions(call: Call) -> list[str]:
+    """Interviewer turns from an earlier call that asked something, minus the role question."""
+    asked = [
+        m.get("text", "").strip()
+        for m in (call.transcript or [])
+        if m.get("role") == "assistant" and "?" in m.get("text", "")
+    ]
+    # The first question is the greeting asking for the candidate's role.
+    return asked[1:11]
 
 
 @app.post("/api/token", status_code=201)
@@ -169,6 +185,15 @@ async def create_token(
 
     room_name = req.room_name or f"room-{uuid.uuid4().hex[:8]}"
     participant_identity = user.get("sub", f"user-{uuid.uuid4().hex[:6]}")
+
+    call_settings: dict = {}
+    if req.question_count:
+        call_settings["question_count"] = req.question_count
+    if req.custom_prompt and req.custom_prompt.strip():
+        call_settings["custom_prompt"] = req.custom_prompt.strip()
+    if req.retry_room_name:
+        earlier = await get_user_call(req.retry_room_name, user, db)
+        call_settings["retry_questions"] = previous_questions(earlier)
     participant_name = (
         req.participant_name
         or user.get("user_metadata", {}).get("name")
@@ -189,7 +214,12 @@ async def create_token(
         )
         .with_room_config(
             api.RoomConfiguration(
-                agents=[api.RoomAgentDispatch(agent_name="my-agent")],
+                agents=[
+                    api.RoomAgentDispatch(
+                        agent_name="my-agent",
+                        metadata=json.dumps(call_settings, ensure_ascii=False),
+                    )
+                ],
             )
         )
     )
@@ -344,6 +374,7 @@ Rules:
 - "question" is the exact question the assistant asked.
 - "label" is always exactly "Situation", "Task", "Action", or "Result".
 - Be honest but encouraging.
+- Write "summary", "feedback", "strengths" and "improvements" in Russian. Keep the JSON keys and the "label" values in English exactly as shown.
 - Return ONLY valid JSON, no markdown fences or extra text."""
 
 

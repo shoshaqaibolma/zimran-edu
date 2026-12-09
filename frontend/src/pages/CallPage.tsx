@@ -1,6 +1,6 @@
 import { ArrowLeft, LoaderCircle, Mic, MicOff, PhoneOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import {
   RoomAudioRenderer,
   SessionProvider,
@@ -68,7 +68,15 @@ function AIAvatar({ isConnected, isLoading, volume }: { isConnected: boolean; is
   );
 }
 
-async function fetchToken(token: string, signal: AbortSignal): Promise<TokenResponse> {
+// Settings chosen in the "Start new call" dialog on the dashboard.
+type CallSettings = {
+  customPrompt?: string;
+  questionCount?: number;
+  errorReview?: boolean;
+  reviewCall?: { room_id: string } | null;
+};
+
+async function fetchToken(token: string, settings: CallSettings, signal: AbortSignal): Promise<TokenResponse> {
   const backendUrl = ((import.meta.env.VITE_BACKEND_URL as string) ?? '').replace(/\/$/, '');
   const response = await fetch(`${backendUrl}/api/token`, {
     method: 'POST',
@@ -78,6 +86,9 @@ async function fetchToken(token: string, signal: AbortSignal): Promise<TokenResp
     },
     body: JSON.stringify({
       participant_name: 'Student',
+      custom_prompt: settings.customPrompt || null,
+      question_count: settings.questionCount ?? null,
+      retry_room_name: settings.errorReview && settings.reviewCall ? settings.reviewCall.room_id : null,
     }),
     signal,
   });
@@ -292,6 +303,8 @@ function ActiveCall({ credentials, token }: { credentials: TokenResponse; token:
 
 function CallPage() {
   const { token } = useAuth();
+  const location = useLocation();
+  const [settings] = useState<CallSettings>(() => (location.state as CallSettings | null) ?? {});
   const [credentials, setCredentials] = useState<TokenResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -299,7 +312,7 @@ function CallPage() {
     if (!token) return;
     const controller = new AbortController();
 
-    fetchToken(token, controller.signal)
+    fetchToken(token, settings, controller.signal)
       .then(setCredentials)
       .catch(err => {
         if (controller.signal.aborted) {
